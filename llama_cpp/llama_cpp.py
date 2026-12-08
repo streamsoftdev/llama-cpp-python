@@ -810,6 +810,27 @@ class llama_model_tensor_override(ctypes.Structure):
         type: int
 
 
+# struct llama_model_tensor_buft_override {
+#     const char * pattern;
+#     ggml_backend_buffer_type_t buft;
+# };
+class llama_model_tensor_buft_override(ctypes.Structure):
+    """Override the buffer type for tensors matching a pattern
+    (prism fork patch, plans/PLAN_qwen4_moe_flags.txt — the struct the
+    llama_model_params.tensor_buft_overrides c_void_p field points to;
+    the C loader matches pattern against the FULL tensor name with
+    std::regex_search, llama-model-loader.cpp)."""
+
+    _fields_ = [
+        ("pattern", ctypes.c_char_p),
+        ("buft", ctypes.c_void_p),  # ggml_backend_buffer_type_t (opaque)
+    ]
+
+    if TYPE_CHECKING:
+        pattern: Optional[bytes]
+        buft: int
+
+
 # struct llama_model_imatrix_data {
 #     const char * name;
 #     const float * data;

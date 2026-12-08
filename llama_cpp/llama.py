@@ -52,6 +52,51 @@ from ._logger import set_verbose
 from ._utils import suppress_stdout_stderr
 
 
+def _ggml_cpu_buffer_type() -> ctypes.c_void_p:
+    """The ggml CPU buffer type pointer (prism fork patch,
+    plans/PLAN_qwen4_moe_flags.txt): no Python binding exists, but the
+    symbol is in libggml."""
+    from llama_cpp._ggml import libggml
+    libggml.ggml_backend_cpu_buffer_type.restype = ctypes.c_void_p
+    return libggml.ggml_backend_cpu_buffer_type()
+
+
+def build_tensor_buft_overrides(overrides: List[str]):
+    """The "PATTERN=DEVICE" strings -> the NULL-terminated ctypes array
+    for llama_model_params.tensor_buft_overrides (prism fork patch,
+    plans/PLAN_qwen4_moe_flags.txt; v1: DEVICE is CPU only). The C
+    loader matches PATTERN against the FULL tensor name (std::regex
+    search, substring) at model load. The caller must keep the returned
+    array alive (store it on self) — the struct field is a c_void_p and
+    does not keep the Python object alive (GC hazard; the
+    _kv_overrides_array pattern)."""
+    max_overrides = llama_cpp.llama_max_tensor_buft_overrides()
+    if len(overrides) > max_overrides:
+        raise ValueError(
+            f"too many tensor buft overrides: {len(overrides)} "
+            f"> {max_overrides}")
+    array = (llama_cpp.llama_model_tensor_buft_override
+             * (len(overrides) + 1))()  # +1 for the sentinel element
+    cpu_buft = _ggml_cpu_buffer_type()
+    for i, override in enumerate(overrides):
+        if "=" not in override:
+            raise ValueError(
+                f"tensor buft override must be 'PATTERN=DEVICE': {override!r}")
+        pattern, device = override.split("=", 1)
+        if device != "CPU":
+            raise ValueError(
+                f"unknown tensor buft device '{device}' (v1 is CPU-only): "
+                f"{override!r}")
+        array[i].pattern = pattern.encode("utf-8")
+        array[i].buft = cpu_buft
+    # the C loader iterates until pattern == nullptr (llama-model-loader.cpp)
+    # — the sentinel pattern must be a NULL pointer (an empty pattern would
+    # regex-match EVERY tensor). buft None = NULL.
+    array[-1].pattern = None
+    array[-1].buft = None
+    return array
+
+
 class Llama:
     """High-level Python wrapper for a llama.cpp model."""
 
@@ -70,6 +115,7 @@ class Llama:
         use_mmap: bool = True,
         use_mlock: bool = False,
         kv_overrides: Optional[Dict[str, Union[bool, int, float, str]]] = None,
+        tensor_buft_overrides: Optional[List[str]] = None,
         # Context Params
         seed: int = llama_cpp.LLAMA_DEFAULT_SEED,
         n_ctx: int = 512,
@@ -95,6 +141,8 @@ class Llama:
         flash_attn: bool = False,
         op_offload: Optional[bool] = None,
         swa_full: Optional[bool] = None,
+        moe_cache_size: int = 0,
+        moe_cache_cpu_share: float = 0.0,
         # Sampling Params
         no_perf: bool = False,
         last_n_tokens_size: int = 64,
@@ -156,6 +204,7 @@ class Llama:
             use_mmap: Use mmap if possible.
             use_mlock: Force the system to keep the model in RAM.
             kv_overrides: Key-value overrides for the model.
+            tensor_buft_overrides: "PATTERN=DEVICE" strings overriding the buffer type of tensors whose FULL name matches PATTERN (C++ regex_search, substring; v1: DEVICE is CPU only — the tensors are mmap'd to RAM). Consumed at model load.
             seed: RNG seed, -1 for random
             n_ctx: Text context, 0 = from model
             n_batch: Prompt processing maximum batch size
@@ -178,6 +227,8 @@ class Llama:
             flash_attn: Use flash attention.
             op_offload: offload host tensor operations to device
             swa_full: use full-size SWA cache (https://github.com/ggml-org/llama.cpp/pull/13194#issuecomment-2868343055)
+            moe_cache_size: device cache in bytes for the MoE experts kept in host memory (split among the devices like the layers; 0 = disabled). The context allocates it at creation (load-time).
+            moe_cache_cpu_share: share of the MoE cache misses computed on the CPU instead of uploaded (0..1; 0 = all uploaded).
             no_perf: Measure performance timings.
             last_n_tokens_size: Maximum number of tokens to keep in the last_n_tokens deque.
             lora_base: Optional path to base model, useful if using a quantized base model and you want to apply LoRA to an f16 model.
@@ -308,6 +359,20 @@ class Llama:
             ].key = b"\0"  # ensure sentinel element is zeroed
             self.model_params.kv_overrides = self._kv_overrides_array
 
+        # tensor_buft_overrides (prism fork patch,
+        # plans/PLAN_qwen4_moe_flags.txt): "PATTERN=CPU" strings — the
+        # C loader consumes them at model load. The array is kept alive
+        # on self (the c_void_p field does not keep it alive).
+        self.tensor_buft_overrides = tensor_buft_overrides
+        self._tensor_buft_overrides_array = None
+        if tensor_buft_overrides:
+            self._tensor_buft_overrides_array = build_tensor_buft_overrides(
+                tensor_buft_overrides
+            )
+            self.model_params.tensor_buft_overrides = ctypes.cast(
+                self._tensor_buft_overrides_array, ctypes.c_void_p
+            )
+
         self.n_batch = min(n_ctx, n_batch)  # ???
         self.n_threads = n_threads or max(multiprocessing.cpu_count() // 2, 1)
         self.n_threads_batch = n_threads_batch or multiprocessing.cpu_count()
@@ -362,6 +427,13 @@ class Llama:
 
         if swa_full is not None:
             self.context_params.swa_full = swa_full
+
+        # MoE offload + hot-expert cache (prism fork patch,
+        # plans/PLAN_qwen4_moe_flags.txt): the context allocates the
+        # MoE cache at creation (load-time); the defaults (0 / 0.0)
+        # leave it disabled (the pre-patch behavior).
+        self.context_params.moe_cache_size = moe_cache_size
+        self.context_params.moe_cache_cpu_share = moe_cache_cpu_share
 
         #  KV cache quantization
         if type_k is not None:
