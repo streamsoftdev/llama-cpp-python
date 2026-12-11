@@ -143,6 +143,7 @@ class Llama:
         swa_full: Optional[bool] = None,
         moe_cache_size: int = 0,
         moe_cache_cpu_share: float = 0.0,
+        load_mtp: bool = False,
         # Sampling Params
         no_perf: bool = False,
         last_n_tokens_size: int = 64,
@@ -229,6 +230,7 @@ class Llama:
             swa_full: use full-size SWA cache (https://github.com/ggml-org/llama.cpp/pull/13194#issuecomment-2868343055)
             moe_cache_size: device cache in bytes for the MoE experts kept in host memory (split among the devices like the layers; 0 = disabled). The context allocates it at creation (load-time).
             moe_cache_cpu_share: share of the MoE cache misses computed on the CPU instead of uploaded (0..1; 0 = all uploaded).
+            load_mtp: whether to load the MTP (nextn) layers from the GGUF (prism: Qwen4 MTP speculative decoding; default False = the nextn tensors are skipped at load).
             no_perf: Measure performance timings.
             last_n_tokens_size: Maximum number of tokens to keep in the last_n_tokens deque.
             lora_base: Optional path to base model, useful if using a quantized base model and you want to apply LoRA to an f16 model.
@@ -295,6 +297,7 @@ class Llama:
             )  # keep a reference to the array so it is not gc'd
             self.model_params.tensor_split = self._c_tensor_split
         self.model_params.vocab_only = vocab_only
+        self.model_params.load_mtp = load_mtp
         use_mmap = use_mmap and lora_path is None
         if use_mmap and use_mlock:
             self.model_params.load_mode = llama_cpp.LLAMA_LOAD_MODE_MMAP_MLOCK
