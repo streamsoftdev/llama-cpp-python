@@ -648,6 +648,32 @@ class Llama:
         self._is_recurrent = llama_cpp.llama_model_is_recurrent(self._model.model)
         self._is_hybrid = llama_cpp.llama_model_is_hybrid(self._model.model)
 
+    def tensor_buft_override_stats(self) -> Optional[Dict[str, int]]:
+        """prism fork patch (plans/PLAN_qwen4_buft_overrides Tier 2): the
+        authoritative post-load tensor buft override counters — how many
+        tensors (and how many bytes) had their buffer type overridden at
+        load, and how many of those were shared experts (the _shexp names
+        — they must stay on the GPU).
+
+        Returns None with an OLD libllama (no `llama_model_get_buft_override_stats`
+        symbol) so callers can silently skip the authoritative line."""
+        if not llama_cpp._has_buft_override_stats:
+            return None
+        n_buft_overridden = ctypes.c_int32(0)
+        buft_overridden_bytes = ctypes.c_size_t(0)
+        n_buft_shexp_overridden = ctypes.c_int32(0)
+        llama_cpp.llama_model_get_buft_override_stats(
+            self._model.model,
+            ctypes.byref(n_buft_overridden),
+            ctypes.byref(buft_overridden_bytes),
+            ctypes.byref(n_buft_shexp_overridden),
+        )
+        return {
+            "n_buft_overridden": n_buft_overridden.value,
+            "buft_overridden_bytes": buft_overridden_bytes.value,
+            "n_buft_shexp_overridden": n_buft_shexp_overridden.value,
+        }
+
     @property
     def ctx(self) -> llama_cpp.llama_context_p:
         return self._ctx.ctx

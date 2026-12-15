@@ -1584,6 +1584,48 @@ def llama_model_save_to_file(model: llama_model_p, path_model: bytes, /):
     ...
 
 
+# tensor buft override counters (prism fork patch,
+# plans/PLAN_qwen4_buft_overrides Tier 2): how many tensors (and how
+# many bytes) had their buffer type overridden at load, and how many of
+# those were shared experts (the _shexp names — they must stay on the
+# GPU). The public load APIs pass the params by value, so the counters
+# ride the model (filled by the loader during tensor creation). NULL
+# out-params are skipped.
+#
+# Backward compatibility (decision Q3.2): the getter is resolved lazily
+# via the `enabled=` flag — with an OLD libllama (no symbol) the name
+# still exists (as a no-op returning None) and importing the package
+# does not fail; _has_buft_override_stats tells the caller which case it
+# is.
+_has_buft_override_stats = hasattr(_lib, "llama_model_get_buft_override_stats")
+
+
+@ctypes_function(
+    "llama_model_get_buft_override_stats",
+    [
+        llama_model_p_ctypes,
+        ctypes.POINTER(ctypes.c_int32),
+        ctypes.POINTER(ctypes.c_size_t),
+        ctypes.POINTER(ctypes.c_int32),
+    ],
+    None,
+    enabled=_has_buft_override_stats,
+)
+def llama_model_get_buft_override_stats(
+    model: llama_model_p,
+    n_buft_overridden: Optional[ctypes.c_int32] = None,
+    buft_overridden_bytes: Optional[ctypes.c_size_t] = None,
+    n_buft_shexp_overridden: Optional[ctypes.c_int32] = None,
+    /,
+):
+    """tensor buft override counters (prism fork patch): how many tensors
+    (and how many bytes) had their buffer type overridden at load, and how
+    many of those were shared experts (the _shexp names). The public load
+    APIs pass the params by value, so the counters ride the model (filled
+    by the loader during tensor creation). NULL out-params are skipped."""
+    ...
+
+
 # DEPRECATED(LLAMA_API void llama_free_model(struct llama_model * model),
 #         "use llama_model_free instead");
 def llama_free_model(model: llama_model_p, /):
